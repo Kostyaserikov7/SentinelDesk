@@ -2,7 +2,7 @@ param([Parameter(Mandatory)][string]$OutputPath)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path -Parent $PSScriptRoot
-$staticFiles = @('.dockerignore', '.gitignore', '.npmrc', 'Dockerfile', 'README.md', 'compose.yaml',
+$staticFiles = @('.dockerignore', '.gitignore', '.npmrc', 'Dockerfile', 'README.md', 'SECURITY.md', 'compose.yaml',
     'package.json', 'package-lock.json', 'openapi.json', 'playwright.config.ts', 'prisma.config.ts', 'tsconfig.json', 'vitest.config.ts')
 $sourceDirs = @('backend', 'frontend', 'ops', 'tests')
 $extensions = @('.ts', '.js', '.mjs', '.prisma', '.sql', '.toml', '.yaml', '.yml', '.md', '.ps1', '.html', '.css', '.conf')

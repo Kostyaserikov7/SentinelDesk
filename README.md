@@ -34,7 +34,7 @@ pwsh -NoProfile -File ops/compose.ps1 --project-name sentineldesk-compose-check 
 pwsh -NoProfile -File ops/compose.ps1 --project-name sentineldesk-compose-check ps --all
 ```
 
-Инициализация создаёт сертификаты и случайные секреты вне проекта. Файл [backend/.env.example](backend/.env.example) показывает формат переменных для разработки. Копировать его в проект для Compose не нужно. Не выводите полную конфигурацию Compose в журнал.
+Инициализация создаёт сертификаты и случайные секреты вне проекта. В Git-репозитории есть пример переменных для разработки `backend/.env.example`. Скрипт `ops/package.ps1` исключает файлы окружения из ZIP, включая этот пример. Для Compose шаблон не требуется. Не выводите полную конфигурацию Compose в журнал.
 
 PostgreSQL должен быть готов, `provision` и `migrate` должны завершиться с кодом 0, `backend` должен стать healthy, а `nginx` остаться запущенным. Мигратор автоматически применяет [10 миграций](backend/prisma/migrations). Проверка приложения с локальным сертификатом должна вернуть HTTP 200.
 
