@@ -4,9 +4,9 @@
 
 Страницы `/register`, `/login` и `/help` публичные. `/tickets`, `/services` и `/security` доступны после входа обеим ролям. В `/tickets/:id` USER видит свою заявку, ADMIN видит любую. `/admin` доступна только ADMIN. Шаги входа открываются на странице `/login`, а управление вторым фактором и сессиями находится на `/security`.
 
-| API под `/api` | Доступ | Поля успешного JSON |
+| API под `/api` | Доступ | Ответ JSON |
 |---|---|---|
-| GET `/ready` | Только служебный клиент с сертификатом по mTLS. На входе Nginx возвращается 404 | `ready` |
+| GET `/ready` | Только служебный клиент с сертификатом по mTLS. Через Nginx путь возвращает 404 | БД доступна — 200 `{"ready":true}`. БД недоступна — 503 `{"ready":false}` |
 | GET `/session` | Публичный | `csrfToken, user, stage, recent` |
 | POST `/v2/register/start`, `/v2/register/finish` | Гость, затем обязательное подтверждение TOTP | `csrfToken, qr, secret`; затем `csrfToken, user, codes` |
 | POST `/v2/login/password`, `/v2/login/factor` | Гость, затем проверка фактора | `csrfToken`; затем `csrfToken, user` |
@@ -29,7 +29,9 @@
 | GET, POST `/admin/services`, PATCH `/admin/services/:id` | ADMIN | Страница услуг; при изменении `id, name, description, active, version` |
 | GET `/admin/audit` | ADMIN | Страница записей `id, createdAt, actor, action, result, objectType, objectId` |
 
-Пользователь сессии содержит `id, name, email, role`. Административный список добавляет `active, createdAt`. Контрагенты в заявке и комментариях содержат `id, name`. Строка заявки содержит `id, subject, status, version, createdAt, updatedAt, service`; в админке добавляется `owner`. Карточка добавляет `description, owner`. Ошибки API возвращают `error` с полями `code, message, requestId`.
+Пользователь сессии содержит `id, name, email, role`. Административный список добавляет `active, createdAt`. Контрагенты в заявке и комментариях содержат `id, name`. Строка заявки содержит `id, subject, status, version, createdAt, updatedAt, service`. В админке добавляется `owner`. Карточка добавляет `description, owner`.
+
+Ошибки прикладных операций возвращают объект `error` с полями `code, message, requestId`. Исключение для внутренней проверки готовности `GET /api/ready` описано в таблице. При недоступности БД служебный клиент получает поле `ready` без объекта `error`.
 
 При GET заголовок `Origin` необязателен. Если он передан, его значение должно точно совпадать с адресом приложения. Для POST и PATCH необходимы `Origin`, cookie сессии и `X-CSRF-Token`. При ротации сессии используйте новую cookie и новый токен. Подтверждение через `/security/reauth` действует пять минут. Если API недоступен, Nginx отвечает `503 UPSTREAM_UNAVAILABLE`.
 
