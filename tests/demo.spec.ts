@@ -106,7 +106,7 @@ test("HTTPS · регистрация двух пользователей, от�
       totpCipher: vault.seal(secret, { slot: "account", id }), codes: { create: recovery.records },
     } });
   } finally { await db.$disconnect(); }
-  const contexts = await Promise.all([1, 2, 3, 4].map(() => browser.newContext({ baseURL, ignoreHTTPSErrors: true })));
+  const contexts = await Promise.all([1, 2, 3, 4].map(() => browser.newContext({ baseURL })));
   const [author, other, admin, visitor] = await Promise.all(contexts.map((context) => context.newPage()));
   const guestName = "Посетитель " + unique;
   const guestEmail = "guest-" + unique + "@browser.invalid";

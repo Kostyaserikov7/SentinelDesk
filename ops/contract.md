@@ -6,7 +6,7 @@
 
 | API под `/api` | Доступ | Поля успешного JSON |
 |---|---|---|
-| GET `/ready` | Служебный клиент с сертификатом, напрямую через HTTPS к API | `ready` |
+| GET `/ready` | Только служебный клиент с сертификатом по mTLS. На входе Nginx возвращается 404 | `ready` |
 | GET `/session` | Публичный | `csrfToken, user, stage, recent` |
 | POST `/v2/register/start`, `/v2/register/finish` | Гость, затем обязательное подтверждение TOTP | `csrfToken, qr, secret`; затем `csrfToken, user, codes` |
 | POST `/v2/login/password`, `/v2/login/factor` | Гость, затем проверка фактора | `csrfToken`; затем `csrfToken, user` |
@@ -18,6 +18,8 @@
 | POST `/security/recovery-codes` | Недавняя повторная аутентификация | `csrfToken, codes` |
 | POST `/security/factor/start`, `/security/recovery/start`, `/security/factor/finish` | Сессия, пароль и фактор, затем настройка | `qr, secret`; при подтверждении `csrfToken, user, codes` |
 | GET `/public/services`, `/services` | Публичный каталог и каталог с сессией соответственно | `items, page, pageSize, hasMore`. Услуга содержит `id, name, description, version` |
+| POST `/public/requests` | Гостевая сессия | `id, status` со статусом NEW |
+| GET `/admin/guest-requests`, GET и PATCH `/admin/guest-requests/:id` | ADMIN, запись после повторного подтверждения | Список, подробности с контактами или `id, status, version` после изменения |
 | GET, POST `/tickets` | Сессия и условие владельца | `items, total, page, pageSize, counts`; при создании `id` |
 | GET `/tickets/:id` | Владелец или ADMIN | `ticket, comments, history, commentsTotal` |
 | POST `/tickets/:id/comments` | Владелец или ADMIN | `comment` |
@@ -28,6 +30,10 @@
 | GET `/admin/audit` | ADMIN | Страница записей `id, createdAt, actor, action, result, objectType, objectId` |
 
 Пользователь сессии содержит `id, name, email, role`. Административный список добавляет `active, createdAt`. Контрагенты в заявке и комментариях содержат `id, name`. Строка заявки содержит `id, subject, status, version, createdAt, updatedAt, service`; в админке добавляется `owner`. Карточка добавляет `description, owner`. Ошибки API возвращают `error` с полями `code, message, requestId`.
+
+При GET заголовок `Origin` необязателен. Если он передан, его значение должно точно совпадать с адресом приложения. Для POST и PATCH необходимы `Origin`, cookie сессии и `X-CSRF-Token`. При ротации сессии используйте новую cookie и новый токен. Подтверждение через `/security/reauth` действует пять минут. Если API недоступен, Nginx отвечает `503 UPSTREAM_UNAVAILABLE`.
+
+Нумерация страниц начинается с 1. Параметры `page` и `commentsPage` ограничены 10 000, а `pageSize` принимает от 1 до 50. На странице комментариев помещается до 30 записей.
 
 Для записи в админке, ответа администратора на чужую заявку и отзыва сессии требуется недавнее подтверждение. При `403 REAUTH_REQUIRED` подтвердите личность в `/security/reauth` и повторите команду. Команда изменения роли принимает только demote и отзывает прежние сессии аккаунта.
 

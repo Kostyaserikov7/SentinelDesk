@@ -3,7 +3,7 @@
   "info": {
     "title": "SentinelDesk API",
     "version": "1.0.0",
-    "description": "Получите cookie и CSRF через GET /session на том же origin. При POST/PATCH передайте cookie, Origin и X-CSRF-Token. Сохраните новый csrfToken из ответа при ротации сессии. Роли проверяются сервером. Внутренний /ready требует отдельного клиентского сертификата."
+    "description": "Получите cookie и CSRF через GET /session на том же origin. При POST/PATCH передайте cookie, Origin и X-CSRF-Token. Сохраните новый csrfToken из ответа при ротации сессии. Роли проверяются сервером. Внутренний /ready требует отдельного клиентского сертификата. Для GET заголовок Origin необязателен. Если он передан, сервер проверяет точное совпадение с адресом приложения. Недавнее подтверждение через POST /security/reauth действует пять минут. При недоступности API Nginx возвращает 503 UPSTREAM_UNAVAILABLE. Лимит JSON в API составляет 20 КиБ."
   },
   "servers": [
     {
@@ -13,8 +13,9 @@
   "paths": {
     "/ready": {
       "get": {
+        "operationId": "checkReadiness",
         "summary": "Готовность PostgreSQL",
-        "description": "Доступно внутреннему клиенту readiness по mTLS.",
+        "description": "Только клиент проверки готовности с сертификатом mTLS получает 200 или 503. Публичный Nginx скрывает этот путь и возвращает 404. При отсутствии клиентского сертификата на внутреннем соединении TLS завершается до HTTP.",
         "security": [
           {
             "ServiceCertificate": []
@@ -64,17 +65,29 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "NOT_FOUND — путь скрыт на публичном входе Nginx.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "servers": [
           {
-            "url": "https://sentineldesk-api.internal:3080/api"
+            "url": "https://sentineldesk-api.internal:3080/api",
+            "description": "Локальное имя сертификата API для внутренней проверки Compose"
           }
         ]
       }
     },
     "/session": {
       "get": {
+        "operationId": "getSession",
         "summary": "Получить CSRF и сведения о сессии",
         "description": "Доступно гостю. При необходимости устанавливает cookie HttpOnly, Secure, SameSite=Strict.",
         "security": [],
@@ -151,6 +164,9 @@
               }
             }
           },
+          "403": {
+            "$ref": "#/components/responses/OriginDenied"
+          },
           "429": {
             "description": "RATE_LIMIT или BUSY — повторите позднее",
             "content": {
@@ -171,7 +187,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -193,14 +209,18 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         }
       }
     },
     "/register/start": {
       "post": {
+        "operationId": "legacyRegisterStart",
         "summary": "Устаревший путь аутентификации",
-        "description": "Доступно гостю. После проверки CSRF всегда отвечает 410.",
+        "description": "Устаревший путь. После проверок Origin, CSRF, лимитов и разбора JSON возвращает 410 AUTH_FLOW_UPDATED. Используйте POST /v2/register/start.",
         "security": [
           {
             "SessionCookie": [],
@@ -226,7 +246,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -234,7 +254,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -296,7 +316,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -318,6 +338,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -331,13 +354,15 @@
               "example": "https://sentineldesk.localhost:9443"
             }
           }
-        ]
+        ],
+        "deprecated": true
       }
     },
     "/register/finish": {
       "post": {
+        "operationId": "legacyRegisterFinish",
         "summary": "Устаревший путь аутентификации",
-        "description": "Доступно гостю. После проверки CSRF всегда отвечает 410.",
+        "description": "Устаревший путь. После проверок Origin, CSRF, лимитов и разбора JSON возвращает 410 AUTH_FLOW_UPDATED. Используйте POST /v2/register/finish.",
         "security": [
           {
             "SessionCookie": [],
@@ -363,7 +388,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -371,7 +396,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -433,7 +458,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -455,6 +480,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -468,13 +496,15 @@
               "example": "https://sentineldesk.localhost:9443"
             }
           }
-        ]
+        ],
+        "deprecated": true
       }
     },
     "/login/password": {
       "post": {
+        "operationId": "legacyLoginPassword",
         "summary": "Устаревший путь аутентификации",
-        "description": "Доступно гостю. После проверки CSRF всегда отвечает 410.",
+        "description": "Устаревший путь. После проверок Origin, CSRF, лимитов и разбора JSON возвращает 410 AUTH_FLOW_UPDATED. Используйте POST /v2/login/password.",
         "security": [
           {
             "SessionCookie": [],
@@ -500,7 +530,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -508,7 +538,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -570,7 +600,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -592,6 +622,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -605,13 +638,15 @@
               "example": "https://sentineldesk.localhost:9443"
             }
           }
-        ]
+        ],
+        "deprecated": true
       }
     },
     "/login/factor": {
       "post": {
+        "operationId": "legacyLoginFactor",
         "summary": "Устаревший путь аутентификации",
-        "description": "Доступно гостю. После проверки CSRF всегда отвечает 410.",
+        "description": "Устаревший путь. После проверок Origin, CSRF, лимитов и разбора JSON возвращает 410 AUTH_FLOW_UPDATED. Используйте POST /v2/login/factor.",
         "security": [
           {
             "SessionCookie": [],
@@ -637,7 +672,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -645,7 +680,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -707,7 +742,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -729,6 +764,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -742,11 +780,13 @@
               "example": "https://sentineldesk.localhost:9443"
             }
           }
-        ]
+        ],
+        "deprecated": true
       }
     },
     "/v2/register/start": {
       "post": {
+        "operationId": "startRegistration",
         "summary": "Начать самостоятельную регистрацию USER",
         "description": "Приглашение необязательно. Если код указан, сервер проверяет его до Argon2id и погашает после подтверждения TOTP. До подтверждения аккаунт не создан. Лимиты за 5 минут — 5 попыток с IP и 3 на адрес, дополнительно 60 в минуту на сервис.",
         "security": [
@@ -787,7 +827,7 @@
             }
           },
           "400": {
-            "description": "VALIDATION — некорректное тело или параметры",
+            "description": "VALIDATION или PASSWORD_POLICY — проверьте поля и требования к новому паролю.",
             "content": {
               "application/json": {
                 "schema": {
@@ -812,7 +852,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "AUTH_REQUIRED",
+                    "code": "INVALID_AUTH",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -821,7 +861,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -829,7 +869,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -891,7 +931,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -913,6 +953,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -976,6 +1019,7 @@
     },
     "/v2/register/finish": {
       "post": {
+        "operationId": "finishRegistration",
         "summary": "Подтвердить привязку TOTP",
         "description": "Обязательный код TOTP для текущей сессии. Создаёт только USER, возвращает одноразовые резервные коды. Повторная регистрация не изменяет существующий аккаунт.",
         "security": [
@@ -1034,7 +1078,7 @@
             }
           },
           "401": {
-            "description": "AUTH_REQUIRED или INVALID_AUTH",
+            "description": "INVALID_AUTH — данные или текущий шаг MFA не прошли проверку.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1042,7 +1086,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "AUTH_REQUIRED",
+                    "code": "INVALID_AUTH",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -1051,7 +1095,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1059,7 +1103,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -1121,7 +1165,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -1143,6 +1187,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -1184,8 +1231,9 @@
     },
     "/v2/login/password": {
       "post": {
+        "operationId": "beginLogin",
         "summary": "Начать вход",
-        "description": "Доступно гостю. Окончательный результат проверки учётных данных возвращается на втором шаге.",
+        "description": "Доступно гостю. Окончательный результат проверки учётных данных возвращается на втором шаге. Сохраните новую cookie и CSRF. На ввод второго фактора отводится восемь минут.",
         "security": [
           {
             "SessionCookie": [],
@@ -1231,7 +1279,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1239,7 +1287,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -1301,7 +1349,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -1323,6 +1371,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -1369,8 +1420,9 @@
     },
     "/v2/login/factor": {
       "post": {
+        "operationId": "completeLogin",
         "summary": "Завершить вход",
-        "description": "Доступно гостю.",
+        "description": "Продолжите в той же сессии после POST /v2/login/password. Передайте шестизначный TOTP или одноразовый резервный код. Успех обновляет cookie и CSRF.",
         "security": [
           {
             "SessionCookie": [],
@@ -1420,7 +1472,7 @@
             }
           },
           "401": {
-            "description": "AUTH_REQUIRED или INVALID_AUTH",
+            "description": "INVALID_AUTH — данные или текущий шаг MFA не прошли проверку.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1428,7 +1480,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "AUTH_REQUIRED",
+                    "code": "INVALID_AUTH",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -1437,7 +1489,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1445,7 +1497,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -1490,7 +1542,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -1512,6 +1564,12 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteConflict"
           }
         },
         "parameters": [
@@ -1559,6 +1617,7 @@
     },
     "/logout": {
       "post": {
+        "operationId": "logout",
         "summary": "Завершить сессию",
         "description": "Доступно гостю.",
         "security": [
@@ -1605,7 +1664,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1613,7 +1672,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -1658,7 +1717,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -1680,6 +1739,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -1711,6 +1773,7 @@
     },
     "/security/reauth": {
       "post": {
+        "operationId": "reauthenticate",
         "summary": "Повторно подтвердить личность",
         "description": "Нужна авторизованная сессия USER или ADMIN.",
         "security": [
@@ -1779,7 +1842,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1787,7 +1850,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -1832,7 +1895,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -1854,6 +1917,12 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteConflict"
           }
         },
         "parameters": [
@@ -1908,6 +1977,7 @@
     },
     "/security/sessions": {
       "get": {
+        "operationId": "listSessions",
         "summary": "Получить активные сессии",
         "description": "Нужна авторизованная сессия USER или ADMIN.",
         "security": [
@@ -1972,6 +2042,9 @@
               }
             }
           },
+          "403": {
+            "$ref": "#/components/responses/OriginDenied"
+          },
           "429": {
             "description": "RATE_LIMIT или BUSY — повторите позднее",
             "content": {
@@ -1992,7 +2065,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -2014,12 +2087,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         }
       }
     },
     "/security/sessions/revoke": {
       "post": {
+        "operationId": "revokeSession",
         "summary": "Отозвать сессию",
         "description": "Нужна авторизованная сессия USER или ADMIN. Для операции нужно недавнее подтверждение через POST /security/reauth.",
         "security": [
@@ -2083,7 +2160,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN, CSRF или REAUTH_REQUIRED — проверьте источник, токен и недавнее подтверждение.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2091,7 +2168,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "REAUTH_REQUIRED",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -2153,7 +2230,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -2175,6 +2252,12 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteConflict"
           }
         },
         "parameters": [
@@ -2213,6 +2296,7 @@
     },
     "/security/recovery-codes": {
       "post": {
+        "operationId": "issueRecoveryCodes",
         "summary": "Выпустить резервные коды",
         "description": "Нужна авторизованная сессия USER или ADMIN. Для операции нужно недавнее подтверждение через POST /security/reauth.",
         "security": [
@@ -2284,7 +2368,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN, CSRF или REAUTH_REQUIRED — проверьте источник, токен и недавнее подтверждение.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2292,7 +2376,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "REAUTH_REQUIRED",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -2337,7 +2421,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -2359,6 +2443,12 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteConflict"
           }
         },
         "parameters": [
@@ -2390,8 +2480,9 @@
     },
     "/security/factor/start": {
       "post": {
+        "operationId": "startFactorReplacement",
         "summary": "Начать замену фактора",
-        "description": "Нужна авторизованная сессия USER или ADMIN.",
+        "description": "Нужна авторизованная сессия USER или ADMIN. Подтвердите пароль и текущий TOTP. Завершите настройку через POST /security/factor/finish.",
         "security": [
           {
             "SessionCookie": [],
@@ -2459,7 +2550,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2467,7 +2558,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -2512,7 +2603,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -2534,6 +2625,12 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteConflict"
           }
         },
         "parameters": [
@@ -2587,8 +2684,9 @@
     },
     "/security/recovery/start": {
       "post": {
+        "operationId": "startFactorRecovery",
         "summary": "Начать замену фактора",
-        "description": "Нужна авторизованная сессия USER или ADMIN.",
+        "description": "Нужна авторизованная сессия USER или ADMIN. Подтвердите пароль и одноразовый резервный код. Завершите настройку через POST /security/factor/finish.",
         "security": [
           {
             "SessionCookie": [],
@@ -2656,7 +2754,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2664,7 +2762,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -2709,7 +2807,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -2731,6 +2829,12 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteConflict"
           }
         },
         "parameters": [
@@ -2784,6 +2888,7 @@
     },
     "/security/factor/finish": {
       "post": {
+        "operationId": "finishFactorReplacement",
         "summary": "Подтвердить новый фактор",
         "description": "Нужна авторизованная сессия USER или ADMIN.",
         "security": [
@@ -2859,7 +2964,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2867,7 +2972,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -2912,7 +3017,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -2934,6 +3039,12 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteConflict"
           }
         },
         "parameters": [
@@ -2975,6 +3086,7 @@
     },
     "/services": {
       "get": {
+        "operationId": "listServices",
         "summary": "Активные услуги",
         "description": "Нужна авторизованная сессия USER или ADMIN.",
         "security": [
@@ -3056,6 +3168,9 @@
               }
             }
           },
+          "403": {
+            "$ref": "#/components/responses/OriginDenied"
+          },
           "429": {
             "description": "RATE_LIMIT или BUSY — повторите позднее",
             "content": {
@@ -3076,7 +3191,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -3098,6 +3213,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -3143,6 +3261,7 @@
     },
     "/public/services": {
       "get": {
+        "operationId": "listPublicServices",
         "summary": "Активные услуги",
         "description": "Доступно гостю.",
         "security": [],
@@ -3203,6 +3322,9 @@
               }
             }
           },
+          "403": {
+            "$ref": "#/components/responses/OriginDenied"
+          },
           "429": {
             "description": "RATE_LIMIT или BUSY — повторите позднее",
             "content": {
@@ -3223,7 +3345,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -3245,6 +3367,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -3290,6 +3415,7 @@
     },
     "/public/requests": {
       "post": {
+        "operationId": "createGuestRequest",
         "summary": "Подать гостевую заявку",
         "description": "Доступно гостю. Гостевая cookie и CSRF выдаются через GET /session. Ответ содержит номер заявки без контактов.",
         "security": [
@@ -3348,7 +3474,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3356,7 +3482,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -3365,7 +3491,7 @@
             }
           },
           "409": {
-            "description": "Конфликт данных, состояния или версии",
+            "description": "SERVICE_UNAVAILABLE — услуга недоступна. При конфликте транзакций возможен CONFLICT.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3373,7 +3499,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "CONFLICT",
+                    "code": "SERVICE_UNAVAILABLE",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -3418,7 +3544,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -3440,6 +3566,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -3502,6 +3631,7 @@
     },
     "/tickets": {
       "get": {
+        "operationId": "listTickets",
         "summary": "Список собственных заявок",
         "description": "Нужна авторизованная сессия USER или ADMIN.",
         "security": [
@@ -3521,7 +3651,8 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/Ticket"
-                      }
+                      },
+                      "maxItems": 50
                     },
                     "total": {
                       "type": "integer",
@@ -3529,11 +3660,13 @@
                     },
                     "page": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 10000
                     },
                     "pageSize": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 50
                     },
                     "counts": {
                       "type": "object",
@@ -3605,6 +3738,9 @@
               }
             }
           },
+          "403": {
+            "$ref": "#/components/responses/OriginDenied"
+          },
           "429": {
             "description": "RATE_LIMIT или BUSY — повторите позднее",
             "content": {
@@ -3625,7 +3761,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -3647,6 +3783,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -3655,7 +3794,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 10000,
               "default": 1
             }
@@ -3665,7 +3804,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 50,
               "default": 20
             }
@@ -3687,7 +3826,8 @@
               "enum": [
                 "newest",
                 "oldest"
-              ]
+              ],
+              "default": "newest"
             }
           },
           {
@@ -3705,6 +3845,7 @@
         ]
       },
       "post": {
+        "operationId": "createTicket",
         "summary": "Создать заявку аккаунта",
         "description": "Нужна авторизованная сессия USER или ADMIN.",
         "security": [
@@ -3769,7 +3910,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3777,7 +3918,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -3786,7 +3927,7 @@
             }
           },
           "409": {
-            "description": "Конфликт данных, состояния или версии",
+            "description": "SERVICE_UNAVAILABLE, OPEN_QUOTA (10 открытых заявок) или CONFLICT.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3839,7 +3980,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -3861,6 +4002,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -3911,6 +4055,7 @@
     },
     "/tickets/{id}": {
       "get": {
+        "operationId": "getTicket",
         "summary": "Подробности заявки и история",
         "description": "Нужна авторизованная сессия USER или ADMIN. Владелец или ADMIN.",
         "security": [
@@ -3987,7 +4132,8 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/Comment"
-                      }
+                      },
+                      "maxItems": 30
                     },
                     "history": {
                       "type": "array",
@@ -4045,6 +4191,9 @@
               }
             }
           },
+          "403": {
+            "$ref": "#/components/responses/OriginDenied"
+          },
           "404": {
             "description": "NOT_FOUND",
             "content": {
@@ -4082,7 +4231,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -4104,6 +4253,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -4112,7 +4264,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 10000,
               "default": 1
             }
@@ -4131,8 +4283,9 @@
     },
     "/tickets/{id}/comments": {
       "post": {
+        "operationId": "addTicketComment",
         "summary": "Добавить комментарий",
-        "description": "Нужна авторизованная сессия USER или ADMIN. Владелец или ADMIN. Для ответа на чужую заявку для операции нужно недавнее подтверждение через post /security/reauth.",
+        "description": "Владелец или ADMIN. Для ответа на чужую заявку требуется недавнее подтверждение через POST /security/reauth.",
         "security": [
           {
             "SessionCookie": [],
@@ -4194,7 +4347,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN, CSRF или REAUTH_REQUIRED — проверьте источник, токен и недавнее подтверждение.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4202,7 +4355,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "REAUTH_REQUIRED",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -4264,7 +4417,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -4286,6 +4439,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -4334,6 +4490,7 @@
     },
     "/admin/guest-requests": {
       "get": {
+        "operationId": "listAdminGuestRequests",
         "summary": "Список гостевых заявок",
         "description": "Нужна роль ADMIN.",
         "security": [
@@ -4353,7 +4510,8 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/GuestRequest"
-                      }
+                      },
+                      "maxItems": 50
                     },
                     "total": {
                       "type": "integer",
@@ -4361,11 +4519,13 @@
                     },
                     "page": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 10000
                     },
                     "pageSize": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 50
                     }
                   },
                   "required": [
@@ -4414,7 +4574,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или FORBIDDEN — неподходящий источник или недостаточные права.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4450,7 +4610,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -4472,6 +4632,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -4480,7 +4643,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 10000,
               "default": 1
             }
@@ -4490,7 +4653,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 50,
               "default": 20
             }
@@ -4512,7 +4675,8 @@
               "enum": [
                 "newest",
                 "oldest"
-              ]
+              ],
+              "default": "newest"
             }
           },
           {
@@ -4533,6 +4697,7 @@
     },
     "/admin/guest-requests/{id}": {
       "get": {
+        "operationId": "getAdminGuestRequest",
         "summary": "Контакт и описание гостевой заявки",
         "description": "Нужна роль ADMIN.",
         "security": [
@@ -4586,7 +4751,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или FORBIDDEN — неподходящий источник или недостаточные права.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4639,7 +4804,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -4661,6 +4826,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -4676,6 +4844,7 @@
         ]
       },
       "patch": {
+        "operationId": "changeGuestRequestStatus",
         "summary": "Изменить статус гостевой заявки",
         "description": "Нужна роль ADMIN. Для операции нужно недавнее подтверждение через POST /security/reauth. Переходы NEW → IN_PROGRESS или REJECTED, IN_PROGRESS → COMPLETED или REJECTED.",
         "security": [
@@ -4842,7 +5011,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -4864,6 +5033,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -4925,6 +5097,7 @@
     },
     "/admin/tickets": {
       "get": {
+        "operationId": "listAdminTickets",
         "summary": "Список заявок аккаунтов",
         "description": "Нужна роль ADMIN.",
         "security": [
@@ -4944,7 +5117,8 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/AdminTicket"
-                      }
+                      },
+                      "maxItems": 50
                     },
                     "total": {
                       "type": "integer",
@@ -4952,11 +5126,13 @@
                     },
                     "page": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 10000
                     },
                     "pageSize": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 50
                     },
                     "counts": {
                       "type": "object",
@@ -5029,7 +5205,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или FORBIDDEN — неподходящий источник или недостаточные права.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5065,7 +5241,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -5087,6 +5263,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -5095,7 +5274,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 10000,
               "default": 1
             }
@@ -5105,7 +5284,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 50,
               "default": 20
             }
@@ -5127,7 +5306,8 @@
               "enum": [
                 "newest",
                 "oldest"
-              ]
+              ],
+              "default": "newest"
             }
           },
           {
@@ -5147,6 +5327,7 @@
     },
     "/admin/tickets/{id}": {
       "patch": {
+        "operationId": "changeTicketStatus",
         "summary": "Изменить статус заявки аккаунта",
         "description": "Нужна роль ADMIN. Для операции нужно недавнее подтверждение через POST /security/reauth. Переходы NEW → IN_PROGRESS → CLOSED.",
         "security": [
@@ -5312,7 +5493,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -5334,6 +5515,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -5391,6 +5575,7 @@
     },
     "/admin/users": {
       "get": {
+        "operationId": "listAdminUsers",
         "summary": "Список пользователей",
         "description": "Нужна роль ADMIN.",
         "security": [
@@ -5410,7 +5595,8 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/AdminUser"
-                      }
+                      },
+                      "maxItems": 50
                     },
                     "total": {
                       "type": "integer",
@@ -5418,11 +5604,13 @@
                     },
                     "page": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 10000
                     },
                     "pageSize": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 50
                     }
                   },
                   "required": [
@@ -5471,7 +5659,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или FORBIDDEN — неподходящий источник или недостаточные права.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5507,7 +5695,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -5529,6 +5717,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -5537,7 +5728,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 10000,
               "default": 1
             }
@@ -5547,7 +5738,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 50,
               "default": 20
             }
@@ -5569,7 +5760,8 @@
               "enum": [
                 "newest",
                 "oldest"
-              ]
+              ],
+              "default": "newest"
             }
           }
         ]
@@ -5577,8 +5769,9 @@
     },
     "/admin/users/{id}": {
       "patch": {
+        "operationId": "setUserActive",
         "summary": "Заблокировать или разблокировать пользователя",
-        "description": "Нужна роль ADMIN. Для операции нужно недавнее подтверждение через POST /security/reauth.",
+        "description": "Нужна роль ADMIN. Для операции нужно недавнее подтверждение через POST /security/reauth. Нельзя отключить последнего активного администратора. Изменение активности отзывает сессии аккаунта.",
         "security": [
           {
             "SessionCookie": [],
@@ -5732,7 +5925,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -5754,6 +5947,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -5800,8 +5996,9 @@
     },
     "/v2/admin/users/{id}/role": {
       "patch": {
+        "operationId": "demoteAdmin",
         "summary": "Снять полномочия другого администратора",
-        "description": "Только ADMIN после повторного подтверждения. Допускается только demote. Назначение ADMIN доступно исключительно через CLI.",
+        "description": "Только ADMIN после повторного подтверждения. Допускается только demote. Назначение ADMIN доступно исключительно через CLI. Нельзя понизить себя или последнего активного администратора.",
         "security": [
           {
             "SessionCookie": [],
@@ -5958,7 +6155,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -5980,6 +6177,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -6029,6 +6229,7 @@
     },
     "/admin/services": {
       "get": {
+        "operationId": "listAdminServices",
         "summary": "Список услуг админки",
         "description": "Нужна роль ADMIN.",
         "security": [
@@ -6048,7 +6249,8 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/Service"
-                      }
+                      },
+                      "maxItems": 50
                     },
                     "total": {
                       "type": "integer",
@@ -6056,11 +6258,13 @@
                     },
                     "page": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 10000
                     },
                     "pageSize": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 50
                     }
                   },
                   "required": [
@@ -6109,7 +6313,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или FORBIDDEN — неподходящий источник или недостаточные права.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6145,7 +6349,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -6167,6 +6371,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -6175,7 +6382,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 10000,
               "default": 1
             }
@@ -6185,7 +6392,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 50,
               "default": 20
             }
@@ -6207,12 +6414,14 @@
               "enum": [
                 "newest",
                 "oldest"
-              ]
+              ],
+              "default": "newest"
             }
           }
         ]
       },
       "post": {
+        "operationId": "createService",
         "summary": "Создать услугу",
         "description": "Нужна роль ADMIN. Для операции нужно недавнее подтверждение через POST /security/reauth.",
         "security": [
@@ -6337,7 +6546,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -6359,6 +6568,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -6404,6 +6616,7 @@
     },
     "/admin/services/{id}": {
       "patch": {
+        "operationId": "updateService",
         "summary": "Изменить услугу",
         "description": "Нужна роль ADMIN. Для операции нужно недавнее подтверждение через POST /security/reauth.",
         "security": [
@@ -6545,7 +6758,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -6567,6 +6780,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -6629,6 +6845,7 @@
     },
     "/admin/audit": {
       "get": {
+        "operationId": "listAuditEvents",
         "summary": "Прочитать журнал аудита",
         "description": "Нужна роль ADMIN.",
         "security": [
@@ -6648,7 +6865,8 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/Event"
-                      }
+                      },
+                      "maxItems": 50
                     },
                     "total": {
                       "type": "integer",
@@ -6656,11 +6874,13 @@
                     },
                     "page": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 10000
                     },
                     "pageSize": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 1,
+                      "maximum": 50
                     }
                   },
                   "required": [
@@ -6709,7 +6929,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или FORBIDDEN — неподходящий источник или недостаточные права.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6745,7 +6965,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -6767,6 +6987,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
           }
         },
         "parameters": [
@@ -6775,7 +6998,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 10000,
               "default": 1
             }
@@ -6785,7 +7008,7 @@
             "in": "query",
             "schema": {
               "type": "integer",
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 50,
               "default": 20
             }
@@ -6807,7 +7030,8 @@
               "enum": [
                 "newest",
                 "oldest"
-              ]
+              ],
+              "default": "newest"
             }
           }
         ]
@@ -6815,6 +7039,7 @@
     },
     "/security/password": {
       "post": {
+        "operationId": "changePassword",
         "summary": "Сменить собственный пароль",
         "description": "Нужны действующая сессия, текущий пароль и TOTP или одноразовый резервный код. Меняет сессию и CSRF, отзывает остальные сессии. Для ADMIN рекомендуется от 16 символов.",
         "security": [
@@ -6849,7 +7074,7 @@
             }
           },
           "400": {
-            "description": "VALIDATION — некорректное тело или параметры",
+            "description": "VALIDATION или PASSWORD_POLICY — проверьте поля и требования к новому паролю.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6883,7 +7108,7 @@
             }
           },
           "403": {
-            "description": "FORBIDDEN, ORIGIN, CSRF или REAUTH_REQUIRED",
+            "description": "ORIGIN или CSRF — проверьте источник запроса и токен текущей сессии.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6891,7 +7116,7 @@
                 },
                 "example": {
                   "error": {
-                    "code": "FORBIDDEN",
+                    "code": "CSRF",
                     "message": "Запрос отклонён.",
                     "requestId": "request-example"
                   }
@@ -6936,7 +7161,7 @@
               "Retry-After": {
                 "schema": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 1
                 },
                 "description": "Секунды до повторной попытки, если заголовок выдан."
               }
@@ -6958,6 +7183,12 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteConflict"
           }
         },
         "parameters": [
@@ -7569,6 +7800,38 @@
       },
       "ServiceCertificate": {
         "type": "mutualTLS"
+      }
+    },
+    "responses": {
+      "OriginDenied": {
+        "description": "ORIGIN — переданный Origin отличается от адреса приложения.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UpstreamUnavailable": {
+        "description": "UPSTREAM_UNAVAILABLE — Nginx не смог получить ответ от API.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "WriteConflict": {
+        "description": "CONFLICT — конфликт параллельных операций. Обновите состояние перед повторной попыткой.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     }
   }

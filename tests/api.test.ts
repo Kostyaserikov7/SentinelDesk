@@ -94,6 +94,72 @@ test("OpenAPI перечисляет все зарегистрированные
   expect(documented.sort()).toEqual(registered.sort());
 });
 
+test("OpenAPI отражает границы страниц, обязательные заголовки и политику Origin", async () => {
+  const { paths } = JSON.parse(readFileSync(new URL("../openapi.json", import.meta.url), "utf8"));
+  const member = await login(await fixture("ADMIN"));
+  for (const endpoint of ["/tickets?page=0", "/admin/users?pageSize=0", "/tickets/" + randomUUID() + "?commentsPage=0"]) {
+    expect((await member.send("get", endpoint)).status).toBe(400);
+  }
+  const denied = await request.get("/api/public/services").set("Origin", "https://other.invalid");
+  expect(denied.status).toBe(403);
+  expect(denied.body.error.code).toBe("ORIGIN");
+
+  for (const endpoint of ["/v2/register/start", "/v2/register/finish", "/v2/login/factor"]) {
+    const example = paths[endpoint].post.responses["401"].content["application/json"].example;
+    expect(example.error.code).toBe("INVALID_AUTH");
+  }
+  expect(paths["/public/requests"].post.responses["409"].description).toContain("SERVICE_UNAVAILABLE");
+  expect(paths["/tickets"].post.responses["409"].description).toContain("OPEN_QUOTA");
+  for (const endpoint of ["/v2/register/start", "/security/password"]) {
+    expect(paths[endpoint].post.responses["400"].description).toContain("PASSWORD_POLICY");
+  }
+  const ids = new Set<string>();
+  for (const path of Object.keys(paths)) {
+    for (const method of Object.keys(paths[path])) {
+      const op = paths[path][method];
+      expect(op.operationId).toMatch(/^[a-z][a-zA-Z0-9]+$/);
+      expect(ids.has(op.operationId)).toBe(false);
+      ids.add(op.operationId);
+      if (path === "/ready") {
+        expect(op.security).toEqual([{ ServiceCertificate: [] }]);
+        expect(op.responses["404"]).toBeDefined();
+        continue;
+      }
+      expect(op.responses["403"]).toBeDefined();
+      expect(op.responses["503"]).toBeDefined();
+      const fields = op.responses["200"]?.content["application/json"].schema.properties;
+      if (fields?.page) {
+        expect(fields.page).toMatchObject({ minimum: 1, maximum: 10000 });
+        expect(fields.pageSize).toMatchObject({ minimum: 1, maximum: 50 });
+      }
+      if (method !== "get") {
+        expect(op.security).toEqual([{ SessionCookie: [], CsrfToken: [] }]);
+        expect(op.parameters).toContainEqual(expect.objectContaining({ name: "Origin", in: "header", required: true }));
+      }
+      for (const field of op.parameters ?? []) {
+        if (["page", "pageSize", "commentsPage"].includes(field.name)) {
+          expect(field.schema).toMatchObject({ minimum: 1, maximum: field.name === "pageSize" ? 50 : 10000 });
+        }
+      }
+    }
+  }
+});
+
+test("OpenAPI помечает устаревшие методы с действительным ответом 410", async () => {
+  const { paths } = JSON.parse(readFileSync(new URL("../openapi.json", import.meta.url), "utf8"));
+  const client = new Client();
+  await client.send("get", "/session");
+  for (const path of ["/register/start", "/register/finish", "/login/password", "/login/factor"]) {
+    const response = await client.send("post", path, {});
+    expect(response.status).toBe(410);
+    expect(response.body.error.code).toBe("AUTH_FLOW_UPDATED");
+    const op = paths[path].post;
+    expect(op.deprecated).toBe(true);
+    expect(op.responses["410"]).toBeDefined();
+    expect(Object.keys(op.responses).some((status) => status.startsWith("2"))).toBe(false);
+  }
+});
+
 test("гость отправляет заявку, администратор открывает её и сохраняет статус в PostgreSQL", async () => {
   const guest = new Client();
   await guest.send("get", "/session");
