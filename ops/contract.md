@@ -1,0 +1,44 @@
+# Маршруты и поля ответов
+
+Актуальная машиночитаемая спецификация находится в [openapi.json](../openapi.json). Публичная форма открывается на `/request`. Гостевые заявки используют `GET /public/services`, `POST /public/requests`, `GET /admin/guest-requests` и `GET/PATCH /admin/guest-requests/:id`. Административная запись требует повторного подтверждения личности.
+
+Страницы `/register`, `/login` и `/help` публичные. `/tickets`, `/services` и `/security` доступны после входа обеим ролям. В `/tickets/:id` USER видит свою заявку, ADMIN видит любую. `/admin` доступна только ADMIN. Шаги входа открываются на странице `/login`, а управление вторым фактором и сессиями находится на `/security`.
+
+| API под `/api` | Доступ | Поля успешного JSON |
+|---|---|---|
+| GET `/ready` | Служебный клиент с сертификатом, напрямую через HTTPS к API | `ready` |
+| GET `/session` | Публичный | `csrfToken, user, stage, recent` |
+| POST `/v2/register/start`, `/v2/register/finish` | Гость, затем обязательное подтверждение TOTP | `csrfToken, qr, secret`; затем `csrfToken, user, codes` |
+| POST `/v2/login/password`, `/v2/login/factor` | Гость, затем проверка фактора | `csrfToken`; затем `csrfToken, user` |
+| POST `/logout` | Гость или пользователь с сессией и CSRF-защитой | `ok` |
+| POST /security/password | Сессия, password, method, code и newPassword (12–128 символов) | ok, csrfToken, ротация сессии и отзыв остальных |
+| POST `/security/reauth` | Сессия, пароль и фактор | `ok, csrfToken` |
+| POST `/security/sessions/revoke` | Сессия с недавним подтверждением | `ok` |
+| GET `/security/sessions` | Сессия | `items` с полями `id, createdAt, expiresAt, current` |
+| POST `/security/recovery-codes` | Недавняя повторная аутентификация | `csrfToken, codes` |
+| POST `/security/factor/start`, `/security/recovery/start`, `/security/factor/finish` | Сессия, пароль и фактор, затем настройка | `qr, secret`; при подтверждении `csrfToken, user, codes` |
+| GET `/public/services`, `/services` | Публичный каталог и каталог с сессией соответственно | `items, page, pageSize, hasMore`. Услуга содержит `id, name, description, version` |
+| GET, POST `/tickets` | Сессия и условие владельца | `items, total, page, pageSize, counts`; при создании `id` |
+| GET `/tickets/:id` | Владелец или ADMIN | `ticket, comments, history, commentsTotal` |
+| POST `/tickets/:id/comments` | Владелец или ADMIN | `comment` |
+| GET `/admin/tickets`, PATCH `/admin/tickets/:id` | ADMIN | Страница заявок; при изменении `id, status, version` |
+| GET `/admin/users`, PATCH `/admin/users/:id` | ADMIN, запись требует недавнего подтверждения | Страница пользователей; при изменении `id, active` |
+| PATCH `/v2/admin/users/:id/role` | ADMIN с недавним подтверждением | `id, role` |
+| GET, POST `/admin/services`, PATCH `/admin/services/:id` | ADMIN | Страница услуг; при изменении `id, name, description, active, version` |
+| GET `/admin/audit` | ADMIN | Страница записей `id, createdAt, actor, action, result, objectType, objectId` |
+
+Пользователь сессии содержит `id, name, email, role`. Административный список добавляет `active, createdAt`. Контрагенты в заявке и комментариях содержат `id, name`. Строка заявки содержит `id, subject, status, version, createdAt, updatedAt, service`; в админке добавляется `owner`. Карточка добавляет `description, owner`. Ошибки API возвращают `error` с полями `code, message, requestId`.
+
+Для записи в админке, ответа администратора на чужую заявку и отзыва сессии требуется недавнее подтверждение. При `403 REAUTH_REQUIRED` подтвердите личность в `/security/reauth` и повторите команду. Команда изменения роли принимает только demote и отзывает прежние сессии аккаунта.
+
+Строковые данные заявки и справочников сохраняются в Unicode NFC. Недопустимые управляющие символы, повторяющиеся или неизвестные параметры и некорректные типы приводят к `400 VALIDATION`. Поле `version` в административной команде статуса служит предусловием конкурентной записи. Следующее значение присваивает сервер.
+
+Регистрация v2 открыта для USER. Если приглашение передано, API проверяет его до Argon2id и возвращает общий `401 INVALID_AUTH` при недоступном приглашении. Действительное приглашение допускает только одну активную настройку TOTP одновременно и используется один раз после подтверждения. Парольный шаг входа возвращает промежуточный ответ и при неверных данных. Ошибка входа возвращается на шаге проверки фактора. Старые пути входа и регистрации после CSRF-проверки возвращают `410 AUTH_FLOW_UPDATED`.
+
+API не разрешает кросс-доменные запросы. Для `429 RATE_LIMIT` сервер возвращает время до повторной попытки в `Retry-After`. На аккаунт приходится до четырёх одновременных сессий. Новый вход сверх лимита вытесняет самую раннюю сессию. Выпуск резервных кодов обновляет текущую сессию и отзывает прежние.
+
+Окно запросов к маршруту составляет одну минуту. Гостю разрешено создать до 48 сессий за окно на источник. Запросы проверки пароля и ошибки проверки фактора расходуют отдельные бюджеты по источнику и аккаунту в пятиминутном окне.
+
+Каталог принимает `page` от 1 до 10 000, `pageSize` от 1 до 50 (по умолчанию 20), необязательный поиск `q` по названию и необязательный `id` активной услуги. Сортировка идёт по названию и ID. Для перехода вперёд используйте `hasMore`.
+
+Для PATCH /api/admin/services/:id обязательны ожидаемая version и хотя бы одно изменение name, description или active. При устаревшей версии API возвращает 409. Получите актуальную запись и согласуйте изменения перед повторной отправкой.

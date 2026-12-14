@@ -1,0 +1,37 @@
+env:
+  contexts:
+    - name: SentinelDesk localhost
+      urls:
+        - "https://sentineldesk.localhost:9443"
+  parameters:
+    failOnError: true
+    failOnWarning: false
+    progressToStdout: true
+jobs:
+  - type: passiveScan-config
+    parameters:
+      scanOnlyInScope: true
+  - type: requestor
+    requests:
+      - {url: "https://sentineldesk.localhost:9443/login", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/register", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/tickets", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/admin", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/help", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/security", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/services", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/assets/main.js", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/assets/style.css", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/api/ready", responseCode: 404}
+      - {url: "https://sentineldesk.localhost:9443/api/session", responseCode: 200}
+      - {url: "https://sentineldesk.localhost:9443/api/tickets", responseCode: 401}
+      - {url: "https://sentineldesk.localhost:9443/api/security/sessions", responseCode: 401}
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 2
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: "reports"
+      reportFile: "zap-passive.json"
+      reportTitle: "SentinelDesk localhost passive review"

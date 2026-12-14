@@ -1,0 +1,172 @@
+name: sentineldesk
+x-logs: &logs
+  driver: local
+  options:
+    max-size: "5m"
+    max-file: "3"
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+x-env: &app-env
+  PUBLIC_ORIGIN: "https://sentineldesk.localhost:${DESK_PORT:-9443}"
+  SESSION_SECRET: "${SESSION_SECRET:?Run ops/initialize.ps1 first}"
+  TOTP_KEY: "${TOTP_KEY:?Run ops/initialize.ps1 first}"
+  TOTP_KEYS: "${TOTP_KEYS:-}"
+  TOTP_ACTIVE_KID: "${TOTP_ACTIVE_KID:-derived}"
+  TOTP_READ_LEGACY: "${TOTP_READ_LEGACY:-false}"
+  DEMO_MODE: "${DEMO_MODE:-false}"
+  APP_HOST: "0.0.0.0"
+  APP_PROXY_IP: 192.0.2.10
+  TECH_LOG_DIR: /tmp/sentinel-logs
+services:
+  db:
+    <<: *hardening
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    user: "70:70"
+    tmpfs:
+      - /var/run/postgresql:size=4m,mode=1777
+      - /tmp:size=16m,mode=1777
+    environment:
+      POSTGRES_PASSWORD: "${DB_ROOT_PASSWORD:?Run ops/initialize.ps1 first}"
+    command: ["postgres", "-c", "max_connections=48", "-c", "log_statement=none", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse"]
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 3s
+      timeout: 2s
+      retries: 25
+    networks: [data]
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 100
+    logging: *logs
+  provision:
+    <<: *hardening
+    build: {context: ., target: runtime}
+    environment:
+      DB_PROVISION_HOST: db
+      DB_ROOT_PASSWORD: "${DB_ROOT_PASSWORD:?Run ops/initialize.ps1 first}"
+      DB_MAIN_APP_PASSWORD: "${DB_MAIN_APP_PASSWORD:?Run ops/initialize.ps1 first}"
+      DB_MAIN_MIGRATE_PASSWORD: "${DB_MAIN_MIGRATE_PASSWORD:?Run ops/initialize.ps1 first}"
+      DB_DEMO_APP_PASSWORD: "${DB_DEMO_APP_PASSWORD:?Run ops/initialize.ps1 first}"
+      DB_DEMO_MIGRATE_PASSWORD: "${DB_DEMO_MIGRATE_PASSWORD:?Run ops/initialize.ps1 first}"
+      DB_TEST_APP_PASSWORD: "${DB_TEST_APP_PASSWORD:?Run ops/initialize.ps1 first}"
+      DB_TEST_MIGRATE_PASSWORD: "${DB_TEST_MIGRATE_PASSWORD:?Run ops/initialize.ps1 first}"
+    command: ["node", "ops/provision-db.mjs"]
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [data]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 40
+    logging: *logs
+  migrate:
+    <<: *hardening
+    build: {context: ., target: build}
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    environment:
+      DATABASE_URL: "postgresql://${DESK_DATABASE:-sentineldesk}_owner:${DESK_MIGRATE_PASSWORD:?Use ops/compose.ps1}@db:5432/${DESK_DATABASE:-sentineldesk}?connection_limit=3"
+    command: ["npm", "run", "migrate"]
+    depends_on:
+      provision: {condition: service_completed_successfully}
+    networks: [data]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 80
+    logging: *logs
+  backend:
+    <<: *hardening
+    build: {context: ., target: runtime}
+    user: "${DESK_HOST_UID:-1000}:${DESK_HOST_GID:-1000}"
+    environment:
+      <<: *app-env
+      DATABASE_URL: "postgresql://${DESK_DATABASE:-sentineldesk}_runtime:${DESK_APP_PASSWORD:?Use ops/compose.ps1}@db:5432/${DESK_DATABASE:-sentineldesk}?connection_limit=8"
+      APP_TLS_DIR: /run/desk-transport
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    volumes:
+      - type: bind
+        source: "${APP_TLS_DIR:?Запустите ops/compose.ps1}"
+        target: /run/desk-transport
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "node", "ops/health.mjs"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [edge, data]
+    tmpfs:
+      - /tmp/sentinel-logs:size=16m,uid=${DESK_HOST_UID:-1000},gid=${DESK_HOST_GID:-1000},mode=0700
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 90
+    logging: *logs
+  nginx:
+    <<: *hardening
+    image: nginx:1.30-alpine@sha256:f0727776f9401cbf050049551a438f4a5343b007220b14c9432af54a0bb9a849
+    user: "${DESK_HOST_UID:-101}:${DESK_HOST_GID:-101}"
+    tmpfs:
+      - /tmp:size=4m,uid=${DESK_HOST_UID:-101},gid=${DESK_HOST_GID:-101},mode=0700
+      - /var/cache/nginx:size=24m,uid=${DESK_HOST_UID:-101},gid=${DESK_HOST_GID:-101},mode=0700
+    entrypoint: ["nginx", "-p", "/etc/nginx/", "-g", "daemon off;", "-c", "/etc/nginx/sentinel.conf"]
+    working_dir: /etc/nginx
+    ports: ["127.0.0.1:${DESK_PORT:-9443}:8443"]
+    volumes:
+      - ./ops/nginx.conf:/etc/nginx/sentinel.conf:ro
+      - type: bind
+        source: "${DESK_TLS_DIR:?Запустите ops/compose.ps1}"
+        target: /etc/nginx/tls
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${DESK_PROXY_TLS_DIR:?Запустите ops/compose.ps1}"
+        target: /etc/nginx/upstream
+        read_only: true
+        bind: {create_host_path: false}
+      - ./frontend:/srv/frontend:ro
+    depends_on:
+      backend: {condition: service_healthy}
+    networks:
+      edge: {ipv4_address: 192.0.2.10}
+    mem_limit: 80m
+    cpus: 0.5
+    pids_limit: 30
+    logging: *logs
+  demo-reset:
+    <<: *hardening
+    profiles: [maintenance]
+    build: {context: ., target: runtime}
+    user: "${DESK_HOST_UID:-1000}:${DESK_HOST_GID:-1000}"
+    environment:
+      <<: *app-env
+      DATABASE_URL: "postgresql://${DESK_DATABASE:-sentineldesk}_runtime:${DESK_APP_PASSWORD:?Use ops/compose.ps1}@db:5432/${DESK_DATABASE:-sentineldesk}?connection_limit=3"
+      MIGRATION_DATABASE_URL: "postgresql://${DESK_DATABASE:-sentineldesk}_owner:${DESK_MIGRATE_PASSWORD:?Use ops/compose.ps1}@db:5432/${DESK_DATABASE:-sentineldesk}?connection_limit=3"
+      DESK_DEMO_OUTPUT: /run/desk-demo/accounts.json
+      DESK_INVITE_OUTPUT: /run/desk-demo/invitation.json
+      DESK_ADMIN_OUTPUT: /run/desk-demo/admin-enrollment.json
+    volumes:
+      - type: bind
+        source: "${DESK_DEMO_DIR:?Запустите ops/compose.ps1}"
+        target: /run/desk-demo
+        bind: {create_host_path: false}
+    command: ["node", "dist/backend/src/cli.js", "demo", "--reset"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [data]
+    mem_limit: 256m
+    cpus: 0.75
+    pids_limit: 60
+    logging: *logs
+volumes:
+  db-data:
+networks:
+  # TEST-NET-1 is used only by this isolated local example.
+  edge:
+    ipam:
+      config: [{subnet: 192.0.2.0/24}]
+  data:
+    internal: true

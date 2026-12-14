@@ -1,0 +1,40 @@
+rules:
+  - id: sentineldesk-dom-html-sink
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Use the text-based DOM helpers when rendering application data.
+    pattern-either:
+      - pattern: $ELEMENT.innerHTML = $VALUE
+      - pattern: $ELEMENT.outerHTML = $VALUE
+      - pattern: $ELEMENT.insertAdjacentHTML(...)
+      - pattern: document.write(...)
+      - pattern: document.writeln(...)
+      - pattern: $ELEMENT.srcdoc = $VALUE
+      - pattern: $ELEMENT.setAttribute("srcdoc", ...)
+      - pattern: $ELEMENT.setHTMLUnsafe(...)
+      - pattern: $RANGE.createContextualFragment(...)
+      - pattern: $PARSER.parseFromString(..., "text/html")
+  - id: sentineldesk-unbound-sql
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Use Prisma's parameterized SQL interface.
+    paths:
+      include: ["**/backend/src/**", "backend/src/**"]
+    pattern-either:
+      - pattern: $DB.$queryRawUnsafe(...)
+      - pattern: $DB.$executeRawUnsafe(...)
+      - pattern: Prisma.raw(...)
+  - id: sentineldesk-docker-host-network
+    languages: [yaml]
+    severity: ERROR
+    message: Compose should isolate the database and application networks.
+    pattern-either:
+      - pattern: "network_mode: host"
+      - pattern: "privileged: true"
+  - id: sentineldesk-nginx-client-forwarded-for
+    languages: [generic]
+    severity: ERROR
+    message: Nginx must overwrite the forwarded-for header with the peer address.
+    paths:
+      include: ["**/nginx.conf"]
+    pattern-regex: 'proxy_set_header\s+X-Forwarded-For\s+\$proxy_add_x_forwarded_for'

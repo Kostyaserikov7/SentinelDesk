@@ -1,0 +1,217 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum Status {
+  NEW
+  IN_PROGRESS
+  CLOSED
+}
+
+enum GuestStatus {
+  NEW
+  IN_PROGRESS
+  COMPLETED
+  REJECTED
+}
+
+model User {
+  id            String       @id @default(uuid()) @db.Uuid
+  name          String       @db.VarChar(100)
+  email         String       @unique @db.VarChar(254)
+  passwordHash  String
+  totpCipher    String
+  lastTotpStep  Int?
+  sessionVersion Int         @default(0)
+  role          Role         @default(USER)
+  active        Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  tickets       Ticket[]
+  comments      Comment[]
+  changes       StatusEvent[]
+  codes         RecoveryCode[]
+  audit          Audit[]
+  factorEnrollments FactorEnrollment[]
+
+  @@index([role, active])
+}
+
+model Service {
+  version     Int      @default(0)
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(100)
+  description String   @db.VarChar(500)
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  tickets     Ticket[]
+  guestRequests GuestRequest[]
+
+  @@index([active, name, id])
+}
+
+model GuestRequest {
+  id          String      @id @default(uuid()) @db.Uuid
+  name        String      @db.VarChar(100)
+  email       String      @db.VarChar(254)
+  description String      @db.VarChar(2000)
+  status      GuestStatus @default(NEW)
+  version     Int         @default(0)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  serviceId   String      @db.Uuid
+  service     Service     @relation(fields: [serviceId], references: [id])
+
+  @@index([status, createdAt])
+}
+
+model Ticket {
+  id          String        @id @default(uuid()) @db.Uuid
+  subject     String        @db.VarChar(140)
+  description String        @db.VarChar(4000)
+  status      Status        @default(NEW)
+  version     Int           @default(0)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  ownerId     String        @db.Uuid
+  owner       User          @relation(fields: [ownerId], references: [id])
+  serviceId   String        @db.Uuid
+  service     Service       @relation(fields: [serviceId], references: [id])
+  comments    Comment[]
+  history     StatusEvent[]
+
+  @@index([ownerId, createdAt])
+  @@index([ownerId, status])
+  @@index([status, createdAt])
+  @@index([serviceId])
+}
+
+model Comment {
+  id        String   @id @default(uuid()) @db.Uuid
+  body      String   @db.VarChar(2000)
+  createdAt DateTime @default(now())
+  ticketId  String   @db.Uuid
+  ticket    Ticket   @relation(fields: [ticketId], references: [id])
+  authorId  String   @db.Uuid
+  author    User     @relation(fields: [authorId], references: [id])
+
+  @@index([ticketId, createdAt])
+}
+
+model StatusEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  from      Status?
+  to        Status
+  createdAt DateTime @default(now())
+  ticketId  String   @db.Uuid
+  ticket    Ticket   @relation(fields: [ticketId], references: [id])
+  actorId   String   @db.Uuid
+  actor     User     @relation(fields: [actorId], references: [id])
+
+  @@index([ticketId, createdAt])
+}
+
+model RecoveryCode {
+  userId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  digest String @db.Char(64)
+
+  @@id([userId, digest])
+}
+
+model Audit {
+  id         String   @id @default(uuid()) @db.Uuid
+  createdAt  DateTime @default(now())
+  actorId    String   @db.Uuid
+  actor      User     @relation(fields: [actorId], references: [id])
+  action     String   @db.VarChar(60)
+  result     String   @db.VarChar(16)
+  objectType String   @db.VarChar(30)
+  objectId   String   @db.Uuid
+
+  @@index([createdAt])
+  @@index([actorId, createdAt])
+}
+
+model SecurityEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  requestId String   @db.Uuid
+  kind      String   @db.VarChar(64)
+  result    String   @db.VarChar(16)
+  code      String?  @db.VarChar(64)
+  subject   String?  @db.Char(64)
+  objectId  String?  @db.Uuid
+  source    String   @db.Char(64)
+  client    String?  @db.Char(64)
+
+  @@index([createdAt])
+  @@index([requestId])
+  @@index([kind, createdAt])
+}
+
+model Session {
+  sid    String   @id @db.VarChar
+  sess   Json
+  expire DateTime @db.Timestamp(6)
+
+  @@index([expire])
+  @@map("session")
+}
+
+model FactorEnrollment {
+  id        String   @id @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cipher    String
+  version   Int
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@index([userId])
+}
+
+model SessionRevocation {
+  sid       String   @id @db.VarChar
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}
+
+model RegistrationInvite {
+  digest    String   @id
+  email     String
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}
+
+model RegistrationEnrollment {
+  id           String   @id @db.Uuid
+  email        String
+  name         String
+  passwordHash String
+  cipher       String
+  inviteDigest String?
+  expiresAt    DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@index([inviteDigest, expiresAt])
+  @@index([email, expiresAt])
+}
+
+model RateBucket {
+  key     String   @id
+  hits    Int
+  resetAt DateTime @db.Timestamptz(3)
+
+  @@index([resetAt])
+}

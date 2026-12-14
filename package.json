@@ -1,0 +1,52 @@
+{
+  "name": "sentineldesk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "build": "prisma generate --schema backend/prisma/schema.prisma && tsc",
+    "start": "node dist/backend/src/server.js",
+    "migrate": "prisma migrate deploy --schema backend/prisma/schema.prisma",
+    "promote-admin": "node dist/backend/src/cli.js promote-admin",
+    "admin": "node dist/backend/src/cli.js admin",
+    "invite": "node dist/backend/src/cli.js invite",
+    "demo": "node dist/backend/src/cli.js demo",
+    "rekey:totp": "node dist/backend/src/cli.js rekey-totp",
+    "test": "vitest run",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "argon2": "0.44.0",
+    "connect-pg-simple": "10.0.0",
+    "csrf-sync": "4.2.1",
+    "express": "5.3.0",
+    "express-rate-limit": "8.7.6",
+    "express-session": "1.19.0",
+    "otpauth": "9.6.0",
+    "pg": "8.23.1",
+    "qrcode": "1.5.4",
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "@prisma/config": { "effect": "3.22.6" }
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/connect-pg-simple": "^7.0.3",
+    "@types/express": "^5.0.5",
+    "@types/express-session": "^1.18.2",
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.15.6",
+    "@types/qrcode": "^1.5.5",
+    "@types/supertest": "^6.0.3",
+    "prisma": "7.10.1",
+    "supertest": "^7.1.4",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0",
+    "vitest": "^4.1.12",
+    "yaml": "^2.8.1"
+  }
+}
