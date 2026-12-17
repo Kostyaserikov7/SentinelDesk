@@ -1,6 +1,7 @@
 import { promoteAdmin } from "../backend/src/promote-admin.js";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import argon2 from "argon2";
 import supertest from "supertest";
@@ -1099,4 +1100,144 @@ test("отзыв параллельно с правкой услуги сохр�
   expect(await db.audit.count({ where: { objectId: row.id } })).toBe(Number(applied));
   expect((await client.send("get", "/admin/services")).status).toBe(401);
   expect(await db.service.findUnique({ where: { id: row.id } })).toEqual(stored);
+});
+
+describe("MFA rate limiting: атомарный резерв и разделённые бюджеты", () => {
+  const bucketKey = (scope: string, value: string) => createHmac("sha256", config.SESSION_SECRET)
+    .update("rate:v1:" + scope + ":" + value).digest("hex");
+  const accountSubject = (address: string) => bucketKey("account", address);
+  const factorSourceKey = (address: string) => bucketKey("factor-source", ipKeyGenerator(address));
+  const factorSubjectKey = (address: string) => bucketKey("factor-subject", accountSubject(address));
+  const wrongTotpCodes = (secret: string, count: number) => {
+    const now = Date.now();
+    const valid = new Set(Array.from({ length: 7 }, (_, index) => token(secret, now + (index - 3) * 30_000)));
+    const codes: string[] = [];
+    for (let candidate = 100000; codes.length < count; candidate++) {
+      const code = String(candidate);
+      if (!valid.has(code)) codes.push(code);
+    }
+    return codes;
+  };
+
+  test("A · 40 параллельных неверных TOTP допускают не более 12 проверок и окно восстанавливает лимит", async () => {
+    const account = await fixture();
+    const client = new Client();
+    await client.send("get", "/session");
+    expect((await client.send("post", "/v2/login/password", { email: account.email, password })).status).toBe(200);
+    const codes = wrongTotpCodes(account.secret, 40);
+    const results = await Promise.all(codes.map((code) =>
+      client.send("post", "/v2/login/factor", { method: "totp", code })));
+    const checked = results.filter((result) => result.status === 401);
+    expect(checked).toHaveLength(12);
+    expect(checked.every((result) => result.body.error.code === "INVALID_AUTH")).toBe(true);
+    expect(results.filter((result) => result.status === 429)).toHaveLength(28);
+    const buckets = await db.rateBucket.findMany({ where: { key: { in: [
+      factorSourceKey(client.address), factorSubjectKey(account.email),
+    ] } } });
+    expect(buckets.find((bucket) => bucket.key === factorSourceKey(client.address))?.hits).toBe(40);
+    expect(buckets.find((bucket) => bucket.key === factorSubjectKey(account.email))?.hits).toBe(40);
+    expect((await client.send("post", "/v2/login/factor", { method: "totp", code: token(account.secret) })).status).toBe(429);
+    await db.rateBucket.updateMany({ where: { key: { in: [
+      factorSourceKey(client.address), factorSubjectKey(account.email),
+    ] } }, data: { resetAt: new Date(0) } });
+    expect((await client.send("post", "/v2/login/factor", { method: "totp", code: token(account.secret) })).status).toBe(200);
+  });
+
+  test("B · неверный пароль с чужим email не расходует MFA-бюджет администратора", async () => {
+    const admin = await fixture("ADMIN");
+    const firstAttacker = new Client();
+    const attackerAddress = firstAttacker.address;
+    const attackerSessions = [firstAttacker];
+    for (let index = 1; index < 4; index++) {
+      const client = new Client();
+      client.address = attackerAddress;
+      attackerSessions.push(client);
+    }
+    for (const client of attackerSessions) await client.send("get", "/session");
+    const codes = wrongTotpCodes(admin.secret, 40);
+    let codeIndex = 0;
+    for (const client of attackerSessions) {
+      expect((await client.send("post", "/v2/login/password",
+        { email: admin.email, password: password + "!" })).status).toBe(200);
+      for (let attempt = 0; attempt < 6; attempt++) {
+        expect((await client.send("post", "/v2/login/factor",
+          { method: "totp", code: codes[codeIndex++] })).status).toBe(401);
+      }
+    }
+    expect((await db.rateBucket.findUnique({ where: { key: factorSubjectKey(admin.email) } }))?.hits ?? 0).toBe(0);
+    const victim = new Client();
+    await victim.send("get", "/session");
+    expect((await victim.send("post", "/v2/login/password", { email: admin.email, password })).status).toBe(200);
+    expect((await victim.send("post", "/v2/login/factor",
+      { method: "totp", code: token(admin.secret) })).status).toBe(200);
+    expect((await victim.send("post", "/security/reauth",
+      { method: "recovery", code: admin.codes[0], password })).status).toBe(200);
+    expect((await db.rateBucket.findUnique({ where: { key: factorSubjectKey(admin.email) } }))?.hits).toBe(2);
+    expect((await attackerSessions[3].send("post", "/v2/login/factor",
+      { method: "totp", code: codes[codeIndex] })).status).toBe(429);
+  });
+
+  test("C · отдельные источники не делят MFA-бюджет, а лимит источника остаётся включённым", async () => {
+    const target = await fixture();
+    const first = new Client();
+    const second = new Client();
+    for (const client of [first, second]) {
+      await client.send("get", "/session");
+      expect((await client.send("post", "/v2/login/password",
+        { email: target.email, password: "Incorrect password for isolation" })).status).toBe(200);
+    }
+    const codes = wrongTotpCodes(target.secret, 40);
+    const burst = await Promise.all(codes.slice(0, 24).map((code) =>
+      first.send("post", "/v2/login/factor", { method: "totp", code })));
+    expect(burst.every((result) => result.status === 401)).toBe(true);
+    expect((await first.send("post", "/v2/login/factor",
+      { method: "totp", code: codes[24] })).status).toBe(429);
+    expect((await second.send("post", "/v2/login/factor",
+      { method: "totp", code: codes[25] })).status).toBe(401);
+    expect((await db.rateBucket.findUnique({ where: { key: factorSubjectKey(target.email) } }))?.hits ?? 0).toBe(0);
+    const owner = new Client();
+    await owner.send("get", "/session");
+    expect((await owner.send("post", "/v2/login/password", { email: target.email, password })).status).toBe(200);
+    expect((await owner.send("post", "/v2/login/factor",
+      { method: "totp", code: token(target.secret) })).status).toBe(200);
+  });
+
+  test("C · непроверенный сокет не доверяет X-Forwarded-For как источнику", async () => {
+    const isolatedSecret = randomBytes(40).toString("hex");
+    const isolated = createApp({ ...config, SESSION_SECRET: isolatedSecret, APP_PROXY_IP: "192.0.2.99" });
+    try {
+      const forged = Array.from({ length: 48 }, (_, index) => "198.18.0." + (index + 1));
+      for (const address of forged) {
+        const result = await supertest(isolated.app).get("/api/session")
+          .set("X-Forwarded-Proto", "https").set("X-Forwarded-For", address);
+        expect(result.status).toBe(200);
+      }
+      const blocked = await supertest(isolated.app).get("/api/session")
+        .set("X-Forwarded-Proto", "https").set("X-Forwarded-For", "198.18.0.200");
+      expect(blocked.status).toBe(429);
+      const forgedKeys = [...forged, "198.18.0.200"].map((address) =>
+        createHmac("sha256", isolatedSecret).update("rate:v1:guest-session:" + ipKeyGenerator(address)).digest("hex"));
+      expect(await db.rateBucket.findFirst({ where: { key: { in: forgedKeys } } })).toBeNull();
+    } finally { await isolated.close(); }
+  });
+
+  test("входящий Brotli-JSON отклоняется до распаковки, обычный JSON продолжает работать", async () => {
+    const client = new Client();
+    await client.send("get", "/session");
+    const raw = Buffer.from(JSON.stringify({ email: email(), password }));
+    const rejected = await request.post("/api/v2/login/password")
+      .set("X-Forwarded-Proto", "https").set("X-Forwarded-For", client.address)
+      .set("Cookie", client.cookie).set("Origin", origin).set("X-CSRF-Token", client.csrf)
+      .set("Content-Type", "application/json").set("Content-Encoding", "br")
+      .send(brotliCompressSync(raw));
+    expect(rejected.status).toBe(415);
+    expect(rejected.body.error.code).toBe("UNSUPPORTED_ENCODING");
+    const accepted = await request.post("/api/v2/login/password")
+      .set("X-Forwarded-Proto", "https").set("X-Forwarded-For", client.address)
+      .set("Cookie", client.cookie).set("Origin", origin).set("X-CSRF-Token", client.csrf)
+      .set("Content-Type", "application/json").set("Content-Encoding", "gzip")
+      .serialize(() => gzipSync(raw))
+      .send(gzipSync(raw));
+    expect(accepted.status).toBe(200);
+  });
 });

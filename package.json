@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.12" },
+  "engines": { "node": ">=22.23.4" },
   "scripts": {
     "build": "prisma generate --schema backend/prisma/schema.prisma && tsc",
     "start": "node dist/backend/src/server.js",

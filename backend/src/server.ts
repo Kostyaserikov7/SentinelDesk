@@ -8,6 +8,18 @@ import { readConfig } from "./config.js";
 import { singleHeader } from "./http.js";
 import { setupTechnicalLog } from "./technical-log.js";
 
+const [major, minor, patch] = process.versions.node.split(".").map((part) => Number.parseInt(part, 10));
+const nodeHasBrotliFix = major === 22
+  ? minor > 23 || (minor === 23 && patch >= 4)
+  : major === 24
+    ? minor > 22 || (minor === 22 && patch >= 1)
+    : major === 26
+      ? minor > 12 || (minor === 12 && patch >= 1)
+      : major > 26;
+if (!nodeHasBrotliFix) {
+  throw new Error("Требуется Node.js с исправлением CVE-2026-111497: 22.23.4, 24.22.1 или 26.12.1.");
+}
+
 const config = readConfig();
 const directory = process.env.APP_TLS_DIR;
 if (!directory) throw new Error("Укажите внешний каталог APP_TLS_DIR.");

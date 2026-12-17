@@ -117,37 +117,26 @@ export function setupLimits(db: PrismaClient, config: Config) {
       const account = principal(req, res);
       const source = key(scope + "-source", address(req));
       const keys = account === undefined ? [source] : [source, key(scope + "-subject", account)];
-      res.locals.authRateKeys = keys;
       res.locals.authSubject = account;
-      if (scope === "password") {
-        const buckets = await increment(keys, failureWindow);
-        const blocked = buckets.filter((bucket) => bucket.hits > (bucket.key === source ? sourceFailures : subjectFailures));
-        if (blocked.length) throw limited(res, Math.max(...blocked.map((bucket) => bucket.waitMs)));
-        const hits = Math.max(...buckets.map((bucket) => bucket.hits));
-        if (hits > 3) await delay(Math.min(160, 20 * (2 ** (hits - 4))));
-        res.locals.passwordThreshold = buckets.some((bucket) => bucket.hits === (bucket.key === source ? sourceFailures : subjectFailures));
-        return next();
-      }
-      const active = await db.$queryRaw<Bucket[]>`
-        SELECT "key", "hits", CEIL(EXTRACT(EPOCH FROM ("resetAt" - statement_timestamp())) * 1000)::int AS "waitMs"
-        FROM "RateBucket" WHERE "key" = ANY(${keys}::text[]) AND "resetAt" > statement_timestamp()`;
-      const blocked = active.filter((bucket) => bucket.hits >= (bucket.key === source ? sourceFailures : subjectFailures));
+      // Reserve the attempt before password or TOTP verification. This statement
+      // commits on its own, so a rolled-back MFA transaction cannot erase it, and
+      // the conditional upsert in increment() is atomic for concurrent requests.
+      const buckets = await increment(keys, failureWindow);
+      const quota = (bucket: Bucket) => bucket.key === source ? sourceFailures : subjectFailures;
+      const blocked = buckets.filter((bucket) => bucket.hits > quota(bucket));
       if (blocked.length) throw limited(res, Math.max(...blocked.map((bucket) => bucket.waitMs)));
+      const hits = Math.max(...buckets.map((bucket) => bucket.hits));
+      if (hits > 3) await delay(Math.min(160, 20 * (2 ** (hits - 4))));
+      const threshold = buckets.some((bucket) => bucket.hits === quota(bucket));
+      res.locals.authThresholdReached = threshold;
+      if (scope === "password") res.locals.passwordThreshold = threshold;
       next();
     };
 
-    async function record(res: Response) {
-      const keys = res.locals.authRateKeys as string[];
-      const buckets = await increment(keys, failureWindow);
-      const failures = Math.max(...buckets.map((bucket) => bucket.hits));
-      if (failures > 3) await delay(Math.min(160, 20 * (2 ** (failures - 4))));
-      if (buckets.some((bucket) => bucket.hits === (bucket.key === keys[0] ? sourceFailures : subjectFailures))) {
+    const after: ErrorRequestHandler = (error, _req, res, next) => {
+      if (error instanceof HttpError && error.code === "INVALID_AUTH" && res.locals.authThresholdReached === true) {
         res.locals.authThreshold = res.locals.invalidPassword !== false;
       }
-    }
-
-    const after: ErrorRequestHandler = async (error: unknown, _req, res, next) => {
-      if (scope !== "password" && error instanceof HttpError && error.code === "INVALID_AUTH" && res.locals.authRateKeys) await record(res);
       next(error);
     };
     return { before, after };

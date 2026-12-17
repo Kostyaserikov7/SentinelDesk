@@ -71,8 +71,11 @@ export function authRouter(db: PrismaClient, config: Config, limits: Limits) {
   const passwordLimit = limits.auth("password", emailPrincipal);
   const registrationLimit = limits.auth("registration", emailPrincipal);
   const enrollmentLimit = limits.auth("registration", (req) => req.session.enrollment?.rateSubject);
-  const factorLimit = limits.auth("factor", (req, res) => req.session.challenge?.rateSubject ??
-    (res.locals.user && limits.account(actor(res).email)));
+  const factorLimit = limits.auth("factor", (req, res) => {
+    const challenge = req.session.challenge;
+    if (challenge) return challenge.rateSubject;
+    return res.locals.user && limits.account(actor(res).email);
+  });
   const key = config.TOTP_KEY;
   const vault = createTotpVault(config);
 
@@ -172,7 +175,10 @@ export function authRouter(db: PrismaClient, config: Config, limits: Limits) {
     await rotate(req);
     req.session.cookie.maxAge = CHALLENGE;
     req.session.challenge = { userId: accepted?.id ?? randomUUID(), version: accepted?.sessionVersion ?? -1,
-      expiresAt: Date.now() + CHALLENGE, rateSubject: limits.account(email) };
+      expiresAt: Date.now() + CHALLENGE,
+      // An unverified email must not select the real account's MFA budget. Only
+      // the active account verified by the password step gets an account subject.
+      rateSubject: accepted ? limits.account(accepted.email) : undefined };
     res.json({ csrfToken: csrfToken(req) });
   }, passwordLimit.after);
 
